@@ -1,0 +1,107 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global Safety Net (Pillar 1)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Schema Validation Helpers (Pillar 2 & 5)
+    function isValidCandidate(cand) {
+      return cand.id is string && cand.id.size() > 0 && cand.id.size() <= 100
+        && cand.name is string && cand.name.size() > 0 && cand.name.size() <= 100
+        && cand.email is string && cand.email.size() > 0 && cand.email.size() <= 150
+        && cand.cpf is string && cand.cpf.size() == 11
+        && cand.role is string && cand.role.size() > 0 && cand.role.size() <= 100
+        && cand.status is string && (cand.status == 'pending' || cand.status == 'submitted' || cand.status == 'approved' || cand.status == 'rejected')
+        && cand.createdAt is int
+        && (!('submittedAt' in cand) || cand.submittedAt is int)
+        && (!('username' in cand) || (cand.username is string && cand.username.size() <= 100))
+        && (!('password' in cand) || (cand.password is string && cand.password.size() <= 100))
+        && (!('benefitType' in cand) || (cand.benefitType is string && (cand.benefitType == 'ticket' || cand.benefitType == 'fuel')))
+        && (!('cardFuelVoucher' in cand) || (cand.cardFuelVoucher is string && cand.cardFuelVoucher.size() <= 150));
+    }
+
+    function isValidDocument(doc) {
+      return doc.id is string && doc.id.size() > 0 && doc.id.size() <= 100
+        && doc.candidateId is string && doc.candidateId.size() > 0 && doc.candidateId.size() <= 100
+        && doc.type is string && (doc.type == 'rg' || doc.type == 'cpf' || doc.type == 'residence' || doc.type == 'ctps' || doc.type == 'photo' || doc.type == 'voter_card' || doc.type == 'reservista' || doc.type == 'schooling' || doc.type == 'cnh' || doc.type == 'civil_status' || doc.type == 'spouse_cpf' || doc.type == 'children_cpf' || doc.type == 'vaccine_emp' || doc.type == 'vaccine_child' || doc.type == 'bank_acc' || doc.type == 'other')
+        && doc.fileName is string && doc.fileName.size() > 0 && doc.fileName.size() <= 200
+        && doc.fileType is string && doc.fileType.size() > 0 && doc.fileType.size() <= 100
+        // Limit document data size up to 15MB to prevent storage exhaustion attacks
+        && doc.encryptedData is string && doc.encryptedData.size() > 0 && doc.encryptedData.size() <= 15000000
+        && doc.encryptedKey is string && doc.encryptedKey.size() > 0 && doc.encryptedKey.size() <= 5000
+        && doc.iv is string && doc.iv.size() > 0 && doc.iv.size() <= 100
+        && doc.status is string && (doc.status == 'pending' || doc.status == 'approved' || doc.status == 'rejected')
+        && doc.uploadedAt is int
+        && (!('rejectionReason' in doc) || doc.rejectionReason == null || (doc.rejectionReason is string && doc.rejectionReason.size() <= 1000))
+        && (!('docNumber' in doc) || (doc.docNumber is string && doc.docNumber.size() <= 150))
+        && (!('verifiedAt' in doc) || doc.verifiedAt is int);
+    }
+
+    function isValidHRKey(key) {
+      return key.publicKeyPem is string && key.publicKeyPem.size() > 0 && key.publicKeyPem.size() <= 4000
+        && key.createdAt is int;
+    }
+
+    // HR Cryptographic Keys (RSA Public Key)
+    match /hr_keys/{keyId} {
+      allow get: if isValidId(keyId);
+      allow list: if true;
+      allow create: if isValidId(keyId) && isValidHRKey(incoming());
+      allow update: if isValidId(keyId) && isValidHRKey(incoming());
+      allow delete: if isValidId(keyId);
+    }
+
+    // Candidate Profiles
+    match /candidates/{candidateId} {
+      allow get: if isValidId(candidateId);
+      allow list: if true;
+      allow create: if isValidId(candidateId) && isValidCandidate(incoming()) && incoming().id == candidateId;
+      // Enforce immutability of critical identifier fields on update
+      allow update: if isValidId(candidateId) && isValidCandidate(incoming()) 
+        && incoming().id == candidateId 
+        && incoming().id == existing().id 
+        && incoming().createdAt == existing().createdAt 
+        && incoming().cpf == existing().cpf 
+        && incoming().email == existing().email;
+      allow delete: if isValidId(candidateId);
+    }
+
+    // Encrypted Documents
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId);
+      allow list: if true;
+      // Verify candidate profile exists for any newly created document (Relational sync)
+      allow create: if isValidId(documentId) && isValidDocument(incoming()) 
+        && incoming().id == documentId 
+        && exists(/databases/$(database)/documents/candidates/$(incoming().candidateId));
+      // Enforce immutability on critical fields on update
+      allow update: if isValidId(documentId) && isValidDocument(incoming()) 
+        && incoming().id == documentId 
+        && incoming().id == existing().id 
+        && incoming().candidateId == existing().candidateId 
+        && incoming().type == existing().type;
+      allow delete: if isValidId(documentId);
+    }
+
+    // Master Config (Store Master User Credentials)
+    match /master_config/{configId} {
+      allow read, write: if configId == 'active_user';
+    }
+  }
+}

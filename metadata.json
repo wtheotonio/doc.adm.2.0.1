@@ -1,0 +1,6 @@
+{
+  "name": "Portal de Admissão Segura",
+  "description": "Envio seguro de documentos admissionais com criptografia de ponta a ponta e gestão de RH.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
